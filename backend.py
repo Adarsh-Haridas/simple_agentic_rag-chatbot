@@ -14,9 +14,10 @@ from langgraph.prebuilt import ToolNode,tools_condition
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import interrupt,Command
 import sqlite3
+import ast
 import math
+import operator
 import requests
-from types import SimpleNamespace
 
 load_dotenv()
 
@@ -105,15 +106,53 @@ search_tool = TavilySearch(
     search_depth = "advanced"
 )
 
-# only these names can be used inside an expression
-SAFE_NAMES = {
-    "math": SimpleNamespace(sqrt=math.sqrt, log=math.log, sin=math.sin, cos=math.cos,
-                            tan=math.tan, pow=math.pow, pi=math.pi, e=math.e),
+# only these operators, functions and constants can be used inside an expression
+BINARY_OPERATORS = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+UNARY_OPERATORS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+FUNCTIONS = {
+    "math.sqrt": math.sqrt,
+    "math.log": math.log,
+    "math.sin": math.sin,
+    "math.cos": math.cos,
+    "math.tan": math.tan,
+    "math.pow": math.pow,
     "abs": abs,
     "round": round,
     "min": min,
     "max": max,
 }
+CONSTANTS = {"math.pi": math.pi, "math.e": math.e}
+
+
+def get_name(node):
+    # returns "abs" or "math.sqrt" for a name node, otherwise None
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        return f"{node.value.id}.{node.attr}"
+    return None
+
+
+def evaluate(node):
+    # works out the parsed expression without eval, rejecting anything not listed above
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.BinOp) and type(node.op) in BINARY_OPERATORS:
+        return BINARY_OPERATORS[type(node.op)](evaluate(node.left), evaluate(node.right))
+    if isinstance(node, ast.UnaryOp) and type(node.op) in UNARY_OPERATORS:
+        return UNARY_OPERATORS[type(node.op)](evaluate(node.operand))
+    if isinstance(node, ast.Call) and get_name(node.func) in FUNCTIONS and not node.keywords:
+        return FUNCTIONS[get_name(node.func)](*[evaluate(arg) for arg in node.args])
+    if get_name(node) in CONSTANTS:
+        return CONSTANTS[get_name(node)]
+    raise ValueError("unsupported expression")
 
 
 @tool
@@ -123,13 +162,13 @@ def calculator(expression: str) -> str:
     Input should be a valid math expression.
     Example: 2 + 2, math.sqrt(16), 10 * 5
     """
-    # "_" blocks tricks like ().__class__, "**" blocks huge numbers like 9**9**9 (use math.pow)
-    if "_" in expression or "**" in expression or len(expression) > 100:
-        return "Calculation error: unsupported expression"
+    # the length limit keeps numbers small; "**" is not supported, use math.pow
+    if len(expression) > 100:
+        return "Calculation error: expression is too long"
 
     try:
-        result = eval(expression, {"__builtins__": {}}, SAFE_NAMES)
-        return str(result)
+        tree = ast.parse(expression.strip(), mode="eval")
+        return str(evaluate(tree.body))
     except Exception as e:
         return f"Calculation error: {e}"
     

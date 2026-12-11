@@ -221,3 +221,8 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# App data: chat history, vector store and uploaded PDFs
+chatbot.db*
+chroma_db/
+uploads/

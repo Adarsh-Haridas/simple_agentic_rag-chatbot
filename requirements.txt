@@ -1,0 +1,15 @@
+langchain
+langgraph
+langchain-openai
+pydantic
+python-dotenv
+pandas
+streamlit
+ipykernel
+langgraph-checkpoint-sqlite
+langchain-tavily
+tavily-python
+langchain-chroma
+langchain-text-splitters
+langchain-community
+pypdf

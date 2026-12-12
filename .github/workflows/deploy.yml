@@ -1,0 +1,73 @@
+name: Build and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# deploy one commit at a time
+concurrency:
+  group: deploy
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Log in to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+
+      - name: Build the image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/agentic-chatbot
+        run: docker build -t "$IMAGE:$GITHUB_SHA" -t "$IMAGE:latest" .
+
+      - name: Check that the app's modules import
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/agentic-chatbot
+        # placeholder keys: importing creates the clients but sends no requests
+        run: >
+          docker run --rm -e OPENAI_API_KEY=placeholder -e TAVILY_API_KEY=placeholder
+          -e PYTHONPATH=/app "$IMAGE:$GITHUB_SHA" python -c "import backend"
+
+      - name: Push the image
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/agentic-chatbot
+        run: |
+          docker push "$IMAGE:$GITHUB_SHA"
+          docker push "$IMAGE:latest"
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up SSH
+        env:
+          SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.EC2_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          (umask 077 && printf '%s\n' "$SSH_KEY" > ~/.ssh/ec2_key)
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Restart the container on EC2
+        env:
+          IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/agentic-chatbot:${{ github.sha }}
+          HOST: ${{ secrets.EC2_HOST }}
+        run: |
+          ssh -i ~/.ssh/ec2_key "ubuntu@$HOST" "IMAGE='$IMAGE' bash -s" <<'EOF'
+          set -e
+          # download first, so the old container keeps running if this fails
+          sudo docker pull "$IMAGE"
+          sudo docker rm -f chatbot 2>/dev/null || true
+          sudo docker run -d --name chatbot --restart unless-stopped -p 8501:8501 \
+            --env-file "$HOME/chatbot.env" -v chatbot-data:/app/data "$IMAGE"
+          sudo docker image prune -af
+          EOF

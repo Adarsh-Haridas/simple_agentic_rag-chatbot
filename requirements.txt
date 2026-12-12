@@ -13,3 +13,4 @@ langchain-chroma
 langchain-text-splitters
 langchain-community
 pypdf
+requests

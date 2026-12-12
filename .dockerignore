@@ -1,0 +1,5 @@
+# send only what the image needs, so keys and chat data can never end up in it
+*
+!requirements.txt
+!app.py
+!backend.py
